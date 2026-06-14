@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>疫苗冷链监控系统</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f0f2f5; }
+        .header { background: #1a237e; color: white; padding: 16px 24px; display: flex; align-items: center; gap: 12px; }
+        .header h1 { font-size: 20px; font-weight: 500; }
+        .header .status { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+        .header .dot { width: 8px; height: 8px; border-radius: 50%; background: #4caf50; }
+        .container { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto auto; gap: 16px; padding: 16px; max-width: 1600px; margin: 0 auto; }
+        .panel { background: white; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.12); overflow: hidden; }
+        .panel-header { padding: 12px 16px; border-bottom: 1px solid #e8e8e8; font-size: 14px; font-weight: 600; color: #333; display: flex; align-items: center; }
+        .panel-header .physics-info { margin-left: auto; font-size: 11px; color: #8c8c8c; font-weight: normal; }
+        .panel-body { padding: 0; }
+        #map { height: 380px; width: 100%; }
+        #tempChart { height: 320px; width: 100%; }
+        #predictChart { height: 320px; width: 100%; }
+        .event-list { max-height: 380px; overflow-y: auto; }
+        .event-item { padding: 12px 16px; border-bottom: 1px solid #f0f0f0; cursor: pointer; transition: background 0.2s; }
+        .event-item:hover { background: #f5f5f5; }
+        .event-item .event-header { display: flex; align-items: center; gap: 8px; }
+        .event-item .badge { padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 500; }
+        .badge-upper { background: #fff2f0; color: #cf1322; border: 1px solid #ffa39e; }
+        .badge-lower { background: #e6f7ff; color: #096dd9; border: 1px solid #91d5ff; }
+        .event-item .time { font-size: 12px; color: #8c8c8c; }
+        .event-item .details { margin-top: 8px; padding: 8px 12px; background: #fafafa; border-radius: 4px; font-size: 13px; display: none; }
+        .event-item.expanded .details { display: block; }
+        .event-item .stats { display: flex; gap: 16px; margin-top: 4px; }
+        .event-item .stat { font-size: 12px; color: #595959; }
+        .event-item .stat strong { color: #262626; }
+        .vehicle-selector { padding: 12px 16px; background: #fafafa; border-bottom: 1px solid #e8e8e8; }
+        .vehicle-selector select { width: 100%; padding: 8px; border: 1px solid #d9d9d9; border-radius: 4px; }
+        .alert-banner { background: #fff2f0; border: 1px solid #ffccc7; border-radius: 4px; padding: 8px 16px; margin: 16px; font-size: 13px; color: #cf1322; display: none; }
+        .alert-banner.active { display: block; }
+        .route-thermal-badge { display: inline-block; padding: 1px 5px; border-radius: 3px; font-size: 10px; font-weight: 600; margin-left: 4px; }
+        .temp-safe { background: #f6ffed; color: #389e0d; }
+        .temp-warn { background: #fff7e6; color: #d46b08; }
+        .temp-breach { background: #fff1f0; color: #cf1322; }
+        @media (max-width: 1024px) { .container { grid-template-columns: 1fr; } }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M2 12h20M6 6l12 12M18 6L6 18"/></svg>
+        <h1>疫苗冷链监控系统</h1>
+        <div class="status"><div class="dot"></div><span style="font-size:13px">系统运行中</span></div>
+    </div>
+
+    <div class="vehicle-selector" style="max-width:1600px;margin:0 auto;padding:16px;">
+        <select id="vehicleSelect" onchange="loadVehicleData()">
+            {% for v in vehicles %}
+            <option value="{{ v.id }}">{{ v.name }} ({{ v.plate }}) - 当前: {{ v.cabin_temp }}°C | UA={{ v.ua }}W/K, C={{ v.thermal_capacity }}J/K</option>
+            {% empty %}
+            <option value="">暂无车辆数据</option>
+            {% endfor %}
+        </select>
+    </div>
+
+    <div id="alertBanner" class="alert-banner" style="max-width:1600px;margin:0 auto;"></div>
+
+    <div class="container">
+        <div class="panel">
+            <div class="panel-header">
+                实时温度曲线 (实际 vs 阈值)
+            </div>
+            <div class="panel-body"><div id="tempChart"></div></div>
+        </div>
+
+        <div class="panel">
+            <div class="panel-header">
+                温度预测 (物理模型)
+                <span class="physics-info" id="physicsInfo"></span>
+            </div>
+            <div class="panel-body"><div id="predictChart"></div></div>
+        </div>
+
+        <div class="panel">
+            <div class="panel-header">路线规划 &amp; 沿途温度预测</div>
+            <div class="panel-body"><div id="map"></div></div>
+        </div>
+
+        <div class="panel">
+            <div class="panel-header">断链事件列表</div>
+            <div class="panel-body">
+                <div id="eventList" class="event-list"></div>
+            </div>
+        </div>
+    </div>
+
+<script>
+const tempChart = echarts.init(document.getElementById('tempChart'));
+const predictChart = echarts.init(document.getElementById('predictChart'));
+let map, vehicleMarkers = [], routeLayers = [];
+
+function initMap() {
+    map = L.map('map').setView([39.9042, 116.4074], 11);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap'
+    }).addTo(map);
+}
+
+function loadVehicleData() {
+    const vid = document.getElementById('vehicleSelect').value;
+    if (!vid) return;
+    loadTemperatureChart(vid);
+    loadPrediction(vid);
+    loadBreachEvents(vid);
+    loadMapData(vid);
+}
+
+function loadTemperatureChart(vid) {
+    fetch(`/api/vehicles/${vid}/temperature/`)
+        .then(r => r.json())
+        .then(data => {
+            tempChart.setOption({
+                tooltip: { trigger: 'axis' },
+                legend: { data: ['实际温度', '上限 (8°C)', '下限 (2°C)'], bottom: 0 },
+                grid: { top: 30, right: 30, bottom: 50, left: 50 },
+                xAxis: { type: 'category', data: data.timestamps, axisLabel: { rotate: 45 } },
+                yAxis: { type: 'value', name: '温度 (°C)', min: -2, max: 15 },
+                series: [
+                    {
+                        name: '实际温度', type: 'line', data: data.temperatures,
+                        smooth: true, lineStyle: { width: 2 },
+                        itemStyle: { color: '#1890ff' },
+                        markArea: {
+                            silent: true,
+                            data: [[
+                                { yAxis: 2, itemStyle: { color: 'rgba(24,144,255,0.05)' } },
+                                { yAxis: 8 }
+                            ]]
+                        }
+                    },
+                    {
+                        name: '上限 (8°C)', type: 'line', data: data.upper_threshold,
+                        lineStyle: { type: 'dashed', color: '#cf1322', width: 1.5 },
+                        itemStyle: { color: '#cf1322' }, symbol: 'none'
+                    },
+                    {
+                        name: '下限 (2°C)', type: 'line', data: data.lower_threshold,
+                        lineStyle: { type: 'dashed', color: '#096dd9', width: 1.5 },
+                        itemStyle: { color: '#096dd9' }, symbol: 'none'
+                    }
+                ]
+            });
+        });
+}
+
+function loadPrediction(vid) {
+    fetch(`/api/vehicles/${vid}/predict/`)
+        .then(r => r.json())
+        .then(data => {
+            const normal = data.normal.curve;
+            const failure = data.failure_scenario.curve;
+            // Subsample for display (1-min steps → show every 5 min)
+            const step = 5;
+            const normalSampled = normal.filter((_, i) => i % step === 0);
+            const failureSampled = failure.filter((_, i) => i % step === 0);
+            const xData = normalSampled.map(p => p.minutes + '分');
+            const alertBanner = document.getElementById('alertBanner');
+
+            // Show physics params
+            if (data.physics) {
+                document.getElementById('physicsInfo').textContent =
+                    `UA=${data.physics.ua}W/K | C=${(data.physics.thermal_capacity/1e6).toFixed(2)}MJ/K | P=${data.physics.refrigeration_power}W`;
+            }
+
+            if (data.normal.time_to_breach_minutes !== null) {
+                alertBanner.className = 'alert-banner active';
+                alertBanner.style.background = '#fff2f0';
+                alertBanner.style.borderColor = '#ffccc7';
+                alertBanner.style.color = '#cf1322';
+                alertBanner.innerHTML = `⚠️ 预警：正常运行下，预计 ${data.normal.time_to_breach_minutes} 分钟后温度将超出安全范围`;
+            } else if (data.failure_scenario.time_to_breach_minutes !== null) {
+                alertBanner.className = 'alert-banner active';
+                alertBanner.style.background = '#fff7e6';
+                alertBanner.style.borderColor = '#ffd591';
+                alertBanner.style.color = '#d46b08';
+                alertBanner.innerHTML = `⚠️ 注意：若冷机故障，${data.failure_scenario.time_to_breach_minutes} 分钟后将断链`;
+            } else {
+                alertBanner.className = 'alert-banner';
+            }
+
+            predictChart.setOption({
+                tooltip: { trigger: 'axis' },
+                legend: { data: ['正常运行', '冷机故障', '上限', '下限'], bottom: 0 },
+                grid: { top: 30, right: 30, bottom: 50, left: 50 },
+                xAxis: { type: 'category', data: xData, axisLabel: { rotate: 45 } },
+                yAxis: { type: 'value', name: '温度 (°C)', min: 0, max: 25 },
+                series: [
+                    {
+                        name: '正常运行', type: 'line', data: normalSampled.map(p => p.temperature),
+                        smooth: true, itemStyle: { color: '#52c41a' }
+                    },
+                    {
+                        name: '冷机故障', type: 'line', data: failureSampled.map(p => p.temperature),
+                        smooth: true, lineStyle: { type: 'dashed' }, itemStyle: { color: '#fa541c' }
+                    },
+                    {
+                        name: '上限', type: 'line', data: normalSampled.map(() => 8),
+                        lineStyle: { type: 'dashed', color: '#cf1322', width: 1 },
+                        itemStyle: { color: '#cf1322' }, symbol: 'none'
+                    },
+                    {
+                        name: '下限', type: 'line', data: normalSampled.map(() => 2),
+                        lineStyle: { type: 'dashed', color: '#096dd9', width: 1 },
+                        itemStyle: { color: '#096dd9' }, symbol: 'none'
+                    }
+                ]
+            });
+        });
+}
+
+function loadBreachEvents(vid) {
+    fetch(`/api/vehicles/${vid}/breaches/`)
+        .then(r => r.json())
+        .then(data => {
+            const list = document.getElementById('eventList');
+            if (!data.events.length) {
+                list.innerHTML = '<div style="padding:24px;text-align:center;color:#8c8c8c">暂无断链事件</div>';
+                return;
+            }
+            list.innerHTML = data.events.map(ev => `
+                <div class="event-item" onclick="this.classList.toggle('expanded')">
+                    <div class="event-header">
+                        <span class="badge ${ev.threshold_violated.includes('Upper') ? 'badge-upper' : 'badge-lower'}">
+                            ${ev.threshold_violated}
+                        </span>
+                        <span class="time">${ev.start_time} ~ ${ev.end_time || '持续中'}</span>
+                    </div>
+                    <div class="stats">
+                        <span class="stat">持续: <strong>${ev.duration_minutes} 分钟</strong></span>
+                        <span class="stat">最大偏移: <strong>${ev.max_deviation}°C</strong></span>
+                    </div>
+                    <div class="details">
+                        <p><strong>事件详情</strong></p>
+                        <p>起始时间: ${ev.start_time}</p>
+                        <p>结束时间: ${ev.end_time || '进行中'}</p>
+                        <p>累计超标时长: ${ev.duration_minutes} 分钟</p>
+                        <p>最大温度偏移: ${ev.max_deviation}°C</p>
+                        <p>违反阈值: ${ev.threshold_violated}</p>
+                        <p>状态: ${ev.is_active ? '🔴 活跃' : '✅ 已结束'}</p>
+                    </div>
+                </div>
+            `).join('');
+        });
+}
+
+function tempColor(temp) {
+    if (temp === null || temp === undefined) return '#999';
+    if (temp > 8 || temp < 2) return '#cf1322';
+    if (temp > 7 || temp < 3) return '#d46b08';
+    return '#389e0d';
+}
+
+function tempBadge(temp) {
+    if (temp === null || temp === undefined) return '';
+    let cls = 'temp-safe';
+    if (temp > 8 || temp < 2) cls = 'temp-breach';
+    else if (temp > 7 || temp < 3) cls = 'temp-warn';
+    return `<span class="route-thermal-badge ${cls}">${temp}°C</span>`;
+}
+
+function loadMapData(vid) {
+    vehicleMarkers.forEach(m => map.removeLayer(m));
+    vehicleMarkers = [];
+    routeLayers.forEach(l => map.removeLayer(l));
+    routeLayers = [];
+
+    fetch('/api/vehicles/')
+        .then(r => r.json())
+        .then(data => {
+            data.vehicles.forEach(v => {
+                const color = v.cabin_temp > 8 || v.cabin_temp < 2 ? '#cf1322' : '#52c41a';
+                const marker = L.circleMarker([v.latitude, v.longitude], {
+                    radius: 10, fillColor: color, fillOpacity: 0.9,
+                    color: '#fff', weight: 2
+                }).addTo(map);
+                marker.bindPopup(`
+                    <b>${v.name}</b><br>
+                    车牌: ${v.plate}<br>
+                    车厢温度: <b style="color:${color}">${v.cabin_temp}°C</b><br>
+                    环境温度: ${v.ambient_temp}°C<br>
+                    UA: ${v.ua} W/K<br>
+                    冷机续航: ${v.fuel_hours_remaining}h
+                `);
+                vehicleMarkers.push(marker);
+                if (v.id == vid) {
+                    map.setView([v.latitude, v.longitude], 12);
+                }
+            });
+        });
+
+    fetch(`/api/vehicles/${vid}/route/`)
+        .then(r => r.json())
+        .then(data => {
+            if (!data.route || !data.route.length) return;
+            const route = data.route;
+            const thermalProfile = data.thermal_profile || [];
+            const breachSegments = new Set(data.breach_risk_segments || []);
+
+            // Draw route segments with color based on thermal state
+            for (let i = 0; i < route.length - 1; i++) {
+                const from = route[i];
+                const to = route[i + 1];
+                const tp = thermalProfile[i + 1];
+                let segColor = '#1890ff';
+                if (tp && tp.breach) segColor = '#cf1322';
+                else if (tp && tp.warning) segColor = '#fa8c16';
+
+                const line = L.polyline(
+                    [[from.lat, from.lon], [to.lat, to.lon]],
+                    { color: segColor, weight: 4, opacity: 0.8 }
+                ).addTo(map);
+                routeLayers.push(line);
+            }
+
+            // Draw waypoint markers with predicted temperature
+            route.forEach((p, i) => {
+                const predTemp = p.predicted_temp;
+                const color = p.is_cold_storage ? '#52c41a' :
+                    (predTemp !== null ? tempColor(predTemp) : '#1890ff');
+
+                const icon = L.divIcon({
+                    className: '',
+                    html: `<div style="width:26px;height:26px;border-radius:50%;background:${color};color:white;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:bold;border:2px solid white;box-shadow:0 2px 4px rgba(0,0,0,0.3)">${p.is_cold_storage ? '❄' : (i + 1)}</div>`,
+                    iconSize: [26, 26], iconAnchor: [13, 13]
+                });
+                const marker = L.marker([p.lat, p.lon], { icon }).addTo(map);
+                const tempInfo = predTemp !== null ? `<br>预测到达温度: <b style="color:${tempColor(predTemp)}">${predTemp}°C</b>` : '';
+                const csLabel = p.is_cold_storage ? '<br><b style="color:#52c41a">补冷点 (温度重置至5°C)</b>' : '';
+                marker.bindPopup(`
+                    <b>${p.is_cold_storage ? '🧊 补冷点' : '📦 ' + (p.name || '配送点' + (i+1))}</b><br>
+                    预计到达: ${p.arrival_minutes}分钟
+                    ${tempInfo}${csLabel}
+                `);
+                routeLayers.push(marker);
+            });
+
+            const latlngs = route.map(p => [p.lat, p.lon]);
+            if (latlngs.length) map.fitBounds(L.latLngBounds(latlngs).pad(0.2));
+
+            // Show cold storage insertion notice
+            if (data.cold_storage_inserted) {
+                const csCount = route.filter(p => p.is_cold_storage).length;
+                const banner = document.getElementById('alertBanner');
+                if (!banner.classList.contains('active')) {
+                    banner.className = 'alert-banner active';
+                    banner.style.background = '#e6f7ff';
+                    banner.style.borderColor = '#91d5ff';
+                    banner.style.color = '#096dd9';
+                }
+                banner.innerHTML += `<br>🧊 路线已自动插入 ${csCount} 个补冷点以防止沿途断链`;
+            }
+        });
+
+    fetch('/api/cold-storages/')
+        .then(r => r.json())
+        .then(data => {
+            data.cold_storages.forEach(cs => {
+                const marker = L.marker([cs.latitude, cs.longitude], {
+                    icon: L.divIcon({
+                        className: '',
+                        html: '<div style="width:20px;height:20px;border-radius:4px;background:#13c2c2;color:white;display:flex;align-items:center;justify-content:center;font-size:12px">❄</div>',
+                        iconSize: [20, 20], iconAnchor: [10, 10]
+                    })
+                }).addTo(map).bindPopup(`🧊 ${cs.name} (可用补冷点)`);
+                routeLayers.push(marker);
+            });
+        });
+}
+
+window.addEventListener('resize', () => {
+    tempChart.resize();
+    predictChart.resize();
+});
+
+initMap();
+loadVehicleData();
+setInterval(loadVehicleData, 30000);
+</script>
+</body>
+</html>
